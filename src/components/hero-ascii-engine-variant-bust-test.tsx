@@ -85,7 +85,7 @@ const settings = {
   },
   timing: {
     rain: 1750,
-    form: 3200,
+    form: 4800,
     refineMedium: 850,
     mediumPause: 300,
     refineFine: 850,
@@ -240,6 +240,21 @@ export function HeroAsciiEngine() {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const mobile = window.matchMedia("(max-width: 760px)");
     const debug = new URLSearchParams(window.location.search).has("asciiDebug");
+    const profile = new URLSearchParams(window.location.search).has("asciiProfile");
+    const trace: { phase: string; expression: Expression; progress: number;
+      interval: number; update: number; rain: number; portrait: number;
+      sweep: number; frame: number; captured: number; visibleMissing: number }[] = [];
+    const captureMetrics = {
+      reservations: [] as number[], settlements: [] as number[],
+      emitted: 0, cacheRebuilds: 0,
+    };
+    if (profile) (window as typeof window & { __asciiProfile?: typeof trace })
+      .__asciiProfile = trace;
+    if (profile) (window as typeof window & {
+      __asciiCaptureMetrics?: typeof captureMetrics }).__asciiCaptureMetrics = captureMetrics;
+    let profileUpdate = 0;
+    let profileRain = 0;
+    let profileSweep = 0;
     const zoomPreview = process.env.NODE_ENV === "development"
       ? Number(new URLSearchParams(window.location.search).get("asciiZoom"))
       : NaN;
@@ -264,8 +279,11 @@ export function HeroAsciiEngine() {
     let compositionTop = 0;
     let compositionBottom = 0;
     let rainStretch = 1;
+    let safeGlyphWidth = 0;
     let dpr = 1;
     let levels = {} as Record<Expression, Level[]>;
+    const builtCaches: Partial<Record<LOD, { canvas: HTMLCanvasElement; version: number }>> = {};
+    let settledVersion = 0;
     let flows: Flow[] = [];
     let particles: Particle[] = [];
     const occupied: (Particle | undefined)[] = new Array(columns * rows);
@@ -277,6 +295,8 @@ export function HeroAsciiEngine() {
     let offscreen = 0;
     let recycled = 0;
     let scanOffset = 0;
+    let visibleTargets: number[] = [];
+    let visibleMissing = 0;
 
     const stop = () => {
       window.cancelAnimationFrame(frame);
@@ -365,8 +385,14 @@ export function HeroAsciiEngine() {
       portraitY = referenceY + 70 * portraitCell.height * referenceScale -
         eyeRow * portraitCell.height * scale -
         window.innerHeight * settings.bustEyeLift;
-      cellWidth = portraitWidth / columns;
-      cellHeight = portraitHeight / rows;
+       cellWidth = portraitWidth / columns;
+       cellHeight = portraitHeight / rows;
+       visibleTargets = targets.filter((index) => {
+         const x = portraitX + (index % columns + 0.5) * cellWidth;
+         const y = portraitY + (Math.floor(index / columns) + 0.5) * cellHeight;
+         return x >= visibleLeft && x < visibleRight &&
+           y >= visibleTop && y < visibleBottom;
+       });
       rainWidth = approvedRows[0].length * portraitCell.width * baseScale / rainColumns;
       rainHeight = approvedRows.length * portraitCell.height * baseScale / rainRows;
       // Preserve C6's rain grid origin: neither glyph size nor flux changes
@@ -388,7 +414,8 @@ export function HeroAsciiEngine() {
         scale, referenceScale,
         cellWidth: portraitWidth / columns, cellHeight: portraitHeight / rows,
       });
-      levels = {} as Record<Expression, Level[]>;
+       levels = {} as Record<Expression, Level[]>;
+       for (const level of [0, 1, 2] as const) delete builtCaches[level];
       if (portraitEnabled) {
         for (const expression of new Set<Expression>(["neutral", ...expressionSequence])) {
          levels[expression] = [];
@@ -451,8 +478,10 @@ export function HeroAsciiEngine() {
          }
         }
       }
-      context.font = `${settings.fontWeight} ${rainHeight}px monospace`;
-      rainStretch = rainWidth / context.measureText("M").width;
+       context.font = `${settings.fontWeight} ${rainHeight}px monospace`;
+       rainStretch = rainWidth / context.measureText("M").width;
+       safeGlyphWidth = rainStretch * Math.max(
+         ...[...glyphs].map((glyph) => context.measureText(glyph).width));
 
       // Transform existing trajectories instead of resetting the rain on resize.
       if (oldWidth && oldHeight) {
@@ -532,23 +561,81 @@ export function HeroAsciiEngine() {
     };
 
     const paintTile = (expression: Expression, level: LOD, col: number, row: number,
-      glow = 0, opacity = 1) => {
-      const item = levels[expression][level];
-      if (item.rows[row]?.[col] === " ") return;
-      blit(item, col * item.width * dpr, row * item.height * dpr,
-        item.width * dpr, item.height * dpr,
-        portraitX + col * item.width, portraitY + row * item.height,
-         item.width, item.height, glow, opacity);
+       glow = 0, opacity = 1) => {
+       const item = levels[expression][level];
+       if (item.rows[row]?.[col] === " ") return;
+       const x = portraitX + col * item.width;
+       const y = portraitY + row * item.height;
+       if (x + item.width <= visibleLeft || x >= visibleRight ||
+           y + item.height <= visibleTop || y >= visibleBottom) return;
+       blit(item, col * item.width * dpr, row * item.height * dpr,
+         item.width * dpr, item.height * dpr,
+         x, y,
+          item.width, item.height, glow, opacity);
+    };
+
+    const built = (level: LOD, col: number, row: number) => {
+      const factor = 2 ** level;
+      return occupied[cellIndex(Math.floor(col / factor),
+        Math.floor(row / factor))]?.mode === "settled";
+    };
+    // When physical construction is incomplete, paint only cached glyph
+    // regions belonging to settled coarse cells; never reveal missing cells
+    // through the medium/fine cache at a phase boundary.
+    const paintBuilt = (level: LOD) => {
+      const item = levels[firstExpression][level];
+      let masked = builtCaches[level];
+      if (masked?.version === settledVersion) {
+        blit({ ...item, cache: masked.canvas }, 0, 0,
+          item.cache.width, item.cache.height,
+          portraitX, portraitY, portraitWidth, portraitHeight);
+        return;
+      }
+      if (!masked) {
+        const canvas = document.createElement("canvas");
+        canvas.width = item.cache.width;
+        canvas.height = item.cache.height;
+        masked = { canvas, version: -1 };
+        builtCaches[level] = masked;
+      }
+      const paint = masked.canvas.getContext("2d");
+      if (!paint) return;
+      paint.clearRect(0, 0, masked.canvas.width, masked.canvas.height);
+      if (profile) captureMetrics.cacheRebuilds++;
+      const firstCol = Math.max(0, Math.floor((visibleLeft - portraitX) / cellWidth));
+      const lastCol = Math.min(columns, Math.ceil((visibleRight - portraitX) / cellWidth));
+      const firstRow = Math.max(0, Math.floor((visibleTop - portraitY) / cellHeight));
+      const lastRow = Math.min(rows, Math.ceil((visibleBottom - portraitY) / cellHeight));
+      for (let row = firstRow; row < lastRow; row++) {
+        for (let col = firstCol; col < lastCol;) {
+          if (occupied[cellIndex(col, row)]?.mode !== "settled") { col++; continue; }
+          let end = col + 1;
+          while (end < lastCol && occupied[cellIndex(end, row)]?.mode === "settled") end++;
+          const sx = col * cellWidth * dpr;
+          const sy = row * cellHeight * dpr;
+          const sw = (end - col) * cellWidth * dpr;
+          const sh = cellHeight * dpr;
+          paint.drawImage(item.cache, sx, sy, sw, sh, sx, sy, sw, sh);
+          col = end;
+        }
+      }
+      masked.version = settledVersion;
+      blit({ ...item, cache: masked.canvas }, 0, 0,
+        item.cache.width, item.cache.height,
+        portraitX, portraitY, portraitWidth, portraitHeight);
     };
 
     // The same physical parent tile maps to four children. Only glyphs
     // inside the moving diagonal gain light; empty spaces are never painted.
     const paintSweep = (step: Step, progress: number) => {
+       const profileStart = profile ? performance.now() : 0;
       const parent = step.parent!;
       const reverse = step.reverse ?? false;
       const source = step.from ?? step.expression;
       const destination = step.expression;
-      const large = levels[source][parent];
+       const large = levels[source][parent];
+       const physical = source === firstExpression && destination === firstExpression &&
+         visibleMissing > 0;
       const beam = reverse
         ? settings.sweep.end - (settings.sweep.end - settings.sweep.start) * progress
         : settings.sweep.start + (settings.sweep.end - settings.sweep.start) * progress;
@@ -571,11 +658,16 @@ export function HeroAsciiEngine() {
           settings.sweep.intensity *
           (1 - ease((Math.abs(distance) - settings.sweep.sigma) /
             (settings.sweep.support - settings.sweep.sigma)));
-      for (let row = 0; row < large.count; row++) {
-        if (portraitY + (row + 1) * large.height < 0 ||
-            portraitY + row * large.height > viewportHeight) continue;
-        for (let col = 0; col < large.columns;) {
-          const distance = positionAt(col, row) - beam;
+       const firstCol = Math.max(0, Math.floor((visibleLeft - portraitX) / large.width));
+       const lastCol = Math.min(large.columns,
+         Math.ceil((visibleRight - portraitX) / large.width));
+       const firstRow = Math.max(0, Math.floor((visibleTop - portraitY) / large.height));
+       const lastRow = Math.min(large.count,
+         Math.ceil((visibleBottom - portraitY) / large.height));
+       for (let row = firstRow; row < lastRow; row++) {
+         for (let col = firstCol; col < lastCol;) {
+           if (physical && !built(parent, col, row)) { col++; continue; }
+           const distance = positionAt(col, row) - beam;
            const transformed = reverse ? !detailAt(distance) : detailAt(distance);
            const level = (reverse ? transformed ? parent : parent + 1
              : transformed ? parent + 1 : parent) as LOD;
@@ -585,7 +677,8 @@ export function HeroAsciiEngine() {
             // Stable adjacent cells become a single cached blit, rather than
             // thousands of individual glyph draws at fine resolution.
             let end = col + 1;
-            while (end < large.columns) {
+             while (end < lastCol) {
+               if (physical && !built(parent, end, row)) break;
               const next = positionAt(end, row) - beam;
               if (glowAt(next) > 0.01 ||
                    (reverse ? !detailAt(next) : detailAt(next)) !== transformed) break;
@@ -601,7 +694,7 @@ export function HeroAsciiEngine() {
             continue;
           }
           if (level === parent) {
-             paintTile(expression, parent, col, row, glow);
+              paintTile(expression, parent, col, row, glow);
            } else {
              for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
                paintTile(expression, (parent + 1) as LOD, col * 2 + dx, row * 2 + dy, glow);
@@ -609,7 +702,8 @@ export function HeroAsciiEngine() {
           }
           col++;
         }
-      }
+       }
+       if (profile) profileSweep += performance.now() - profileStart;
     };
 
     const release = (particle: Particle, time: number) => {
@@ -696,6 +790,8 @@ export function HeroAsciiEngine() {
         (settings.capture.flightMax - settings.capture.flightMin);
       occupied[best] = particle;
       captured++;
+      if (profile) captureMetrics.reservations.push(time - formStart -
+        Math.floor(time / cycle) * cycle);
       return true;
     };
 
@@ -714,6 +810,7 @@ export function HeroAsciiEngine() {
         while (flow.next <= time && particles.length < settings.rain.maxParticles) {
           particles.push(newParticle(flow.col, -rainHeight *
             (0.2 + hash(flow.col, flow.sequence) * 0.7), ++flow.sequence));
+          if (profile) captureMetrics.emitted++;
           flow.next += flow.interval;
         }
         if (flow.next < time - 1000) flow.next = time + flow.interval;
@@ -721,15 +818,25 @@ export function HeroAsciiEngine() {
       const position = time % cycle;
       if (portraitEnabled && position >= dissolveStart &&
           position - dt < dissolveStart) alignRelease(time);
-      const forming = portraitEnabled && position >= formStart &&
-        position < formStart + settings.timing.form;
+       // A cached LOD must not reveal a cell which has never received a rain
+       // particle. Keep accepting real rain through the first neutral hold;
+       // subsequent expression changes remain the existing cached transforms.
+       const firstHoldEnd = formStart + settings.timing.form +
+         settings.timing.refineMedium + settings.timing.mediumPause +
+         settings.timing.refineFine + (expressionTiming[firstExpression]?.hold ??
+           settings.timing.hold);
+       visibleMissing = 0;
+       for (const index of visibleTargets)
+         if (occupied[index]?.mode !== "settled") visibleMissing++;
+       const forming = portraitEnabled && position >= formStart &&
+         position < firstHoldEnd && visibleMissing > 0;
       // The finite budget spreads retention over the whole formation, while
       // eligibility remains determined by actual rain trajectories.
-      let budget = forming
-        ? Math.max(0, Math.floor(targets.length *
-          clamp((position - formStart) /
-            (settings.timing.form - settings.capture.flightMax - 80)) ** 0.78) - captured)
-        : 0;
+       let budget = forming
+         ? Math.max(0, Math.floor(targets.length *
+           clamp((position - formStart) /
+             (settings.timing.form - settings.capture.flightMax - 80)) ** 0.78) - captured)
+         : 0;
       for (let i = particles.length - 1; i >= 0; i--) {
         const particle = particles[i];
         if (particle.mode === "falling") {
@@ -743,7 +850,11 @@ export function HeroAsciiEngine() {
           const approach = 1 - (1 - progress) ** 2;
           particle.x = particle.fromX + (destinationX - particle.fromX) * approach;
           particle.y = particle.fromY + (destinationY - particle.fromY) * approach;
-          if (progress === 1) particle.mode = "settled";
+           if (progress === 1) {
+             particle.mode = "settled";
+             settledVersion++;
+             if (profile) captureMetrics.settlements.push(time - particle.start);
+           }
         } else if (particle.mode === "releasing") {
           const age = (time - particle.start) / 1000;
           particle.y += (particle.speed +
@@ -783,20 +894,14 @@ export function HeroAsciiEngine() {
              .reduce((count, line, row) =>
              count + (line[col] !== " " && !occupied[cellIndex(col, row)] ? 1 : 0), 0));
          const phase = phaseAt(time);
-          const visibleTargets = targets.filter((index) => {
-            const x = portraitX + (index % columns + 0.5) * cellWidth;
-            const y = portraitY + (Math.floor(index / columns) + 0.5) * cellHeight;
-            return x >= visibleLeft && x < visibleRight &&
-              y >= visibleTop && y < visibleBottom;
-          });
-          wrapper.dataset.asciiStats = JSON.stringify({
+           wrapper.dataset.asciiStats = JSON.stringify({
            phase: phase.step.state, expression: phase.step.expression,
            progress: phase.progress,
           falling: particles.filter((p) => p.mode === "falling").length,
           capturing: particles.filter((p) => p.mode === "capturing").length,
           settled: particles.filter((p) => p.mode === "settled").length,
           releasing: particles.filter((p) => p.mode === "releasing").length,
-           captured, targets: targets.length, visibleTargets: visibleTargets.length,
+            captured, targets: targets.length, visibleTargets: visibleTargets.length,
            visibleCaptured: visibleTargets.filter((index) => Boolean(occupied[index])).length,
            visibleSettled: visibleTargets.filter((index) =>
              occupied[index]?.mode === "settled").length,
@@ -810,6 +915,7 @@ export function HeroAsciiEngine() {
     };
 
     const paintRain = (time: number) => {
+       const profileStart = profile ? performance.now() : 0;
       const { step, progress } = phaseAt(time);
       const { state, expression } = step;
       const covered = (x: number, y: number) => {
@@ -818,8 +924,10 @@ export function HeroAsciiEngine() {
         const row = Math.floor((y - portraitY) / cellHeight);
         if (row < 0 || row >= rows) return false;
         const index = cellIndex(col, row);
-        if (state === "form" || state === "dissolve")
-          return occupied[index]?.mode === "settled";
+         if (state === "form" || state === "dissolve")
+           return occupied[index]?.mode === "settled";
+         if (expression === firstExpression && visibleMissing > 0)
+           return occupied[index]?.mode === "settled";
         if (step.parent !== undefined) {
           const parent = step.parent;
           const source = step.from ?? expression;
@@ -850,8 +958,6 @@ export function HeroAsciiEngine() {
       context.font = `${settings.fontWeight} ${rainHeight}px monospace`;
       context.fillStyle = "#bebec0";
       const span = visibleRight - visibleLeft;
-      const safeGlyphWidth = rainStretch * Math.max(
-        ...[...glyphs].map((glyph) => context.measureText(glyph).width));
       for (const particle of particles) {
         if (particle.mode === "settled") continue;
         if (particle.x < visibleLeft || particle.x + safeGlyphWidth > visibleRight ||
@@ -899,7 +1005,8 @@ export function HeroAsciiEngine() {
           context.fillText(symbol, particle.x / rainStretch, particle.y);
         }
       }
-      context.restore();
+       context.restore();
+       if (profile) profileRain = performance.now() - profileStart;
     };
 
     const draw = (time: number, still = false) => {
@@ -932,22 +1039,41 @@ export function HeroAsciiEngine() {
              paintTile(expression, 0, index % columns, Math.floor(index / columns));
            }
          } else if (step.parent !== undefined) paintSweep(step, progress);
-         else if (state === "mediumPause") paintWhole(expression, 1);
-         else if (state === "hold") paintWhole(expression, 2);
+          else if (state === "mediumPause")
+            if (visibleMissing > 0) paintBuilt(1);
+            else paintWhole(expression, 1);
+          else if (state === "hold")
+            if (expression === firstExpression && visibleMissing > 0) paintBuilt(2);
+            else paintWhole(expression, 2);
       }
       context.globalAlpha = 1;
       wrapper.dataset.asciiReady = "true";
     };
 
     const tick = (now: number) => {
-      frame = window.requestAnimationFrame(tick);
-      if (!lastTick) lastTick = now;
-      const delta = Math.min(now - lastTick, 100);
-      if (delta < 1000 / settings.fps) return;
-      lastTick = now;
-      elapsed += delta;
-      update(delta, elapsed);
-      draw(elapsed);
+       frame = window.requestAnimationFrame(tick);
+       if (!lastTick) lastTick = now;
+       const delta = Math.min(now - lastTick, 100);
+       // At 60 Hz two refreshes may measure 33.3 ms, just below 1000/30.
+       // Allow timestamp rounding without accepting a single 16.7 ms refresh.
+       if (delta < 1000 / settings.fps - 1) return;
+       const start = profile ? performance.now() : 0;
+       const interval = now - lastTick;
+       lastTick = now;
+       elapsed += delta;
+       const updateStart = profile ? performance.now() : 0;
+       update(delta, elapsed);
+       if (profile) { profileUpdate = performance.now() - updateStart; profileSweep = 0; }
+       const drawStart = profile ? performance.now() : 0;
+       draw(elapsed);
+       if (profile && trace.length < 2000) {
+         const { step, progress } = phaseAt(elapsed);
+         const end = performance.now();
+         trace.push({ phase: step.state, expression: step.expression, progress,
+           interval, update: profileUpdate, rain: profileRain,
+           portrait: end - drawStart - profileRain, sweep: profileSweep,
+           frame: end - start, captured, visibleMissing });
+       }
     };
     const sync = () => {
       stop();

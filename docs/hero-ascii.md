@@ -1,5 +1,8 @@
 # Hero ASCII
 
+Diagnóstico e ajustes temporais/performance da rota experimental
+`/?portrait=variant-bust-test`: [bust-performance-phase3.md](bust-performance-phase3.md).
+
 ## Principal: busto com cinco expressões (fase 4; acabamento aguardando aprovação)
 
 `/` monta apenas `hero-ascii-engine-bust.tsx`. Para ver a versão head-only
