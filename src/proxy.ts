@@ -6,6 +6,10 @@ import {
 } from "@/lib/auth";
 
 export async function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname.startsWith("/signatures/assets/")) {
+    return NextResponse.next();
+  }
+
   if (!isAuthEnabled()) {
     return NextResponse.next();
   }
