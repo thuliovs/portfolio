@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Generative Motion V5 — email signature preview</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 32px 20px 80px; background: #171719; color: #f0f0f2; font: 14px/1.5 Arial, Helvetica, sans-serif; }
+    main { max-width: 860px; margin: auto; }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    p { color: #bebec0; margin: 0 0 20px; }
+    a { color: #88b3de; }
+    button { padding: 10px 16px; border: 1px solid #858587; border-radius: 4px; background: #29292b; color: #f0f0f2; cursor: pointer; font: inherit; }
+    button:focus-visible { outline: 2px solid #88b3de; outline-offset: 3px; }
+    .simulations { display: grid; gap: 24px; margin-top: 32px; }
+    h2 { font-size: 14px; letter-spacing: 0.08em; text-transform: uppercase; }
+    .mail { padding: 30px; overflow-x: auto; }
+    .light { background: #f2f2f2; }
+    .dark { background: #101012; }
+    .mobile-frame { max-width: 100%; background: #f2f2f2; }
+    .mobile-frame .mail { padding: 8px; overflow: visible; }
+    .mobile-frame .mail table { max-width: 100%; }
+    .specs { margin-top: 28px; color: #bebec0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Generative Motion V5</h1>
+    <p>Production signature: <a href="./motion.html">motion.html</a>. Copy the rendered signature below, not this preview. Preview images load locally; the copied signature uses the production URL.</p>
+    <button id="copy" type="button" disabled>Copy signature</button> <span id="status" role="status" aria-live="polite"></span>
+    <div class="simulations">
+      <section><h2>V5 animated · light email background · 600 × 208</h2><div class="mail light" id="light"></div></section>
+      <section><h2>V5 animated · dark email background</h2><div class="mail dark" id="dark"></div></section>
+      <section><h2>V5 · mobile viewport 390 px</h2><div class="mobile-frame" style="width:390px;"><div class="mail" id="mobile-390"></div></div></section>
+      <section><h2>V5 · mobile viewport 375 px</h2><div class="mobile-frame" style="width:375px;"><div class="mail" id="mobile-375"></div></div></section>
+      <section><h2>V5 · mobile viewport 360 px</h2><div class="mobile-frame" style="width:360px;"><div class="mail" id="mobile-360"></div></div></section>
+      <section><h2>V5 · mobile viewport 320 px</h2><div class="mobile-frame" style="width:320px;"><div class="mail" id="mobile-320"></div></div></section>
+      <section><h2>V5 · GIF first frame only</h2><div class="mail light" id="first"></div></section>
+      <section><h2>Generative Minimal V4 · static comparison</h2><div class="mail light" id="v4"></div></section>
+    </div>
+    <div class="specs">
+      <h2>Animation details</h2>
+      <p>GIF · 380 × 416 physical pixels · 190 × 208 displayed · 36 frames · 12 fps average · 3.00 s loop · infinite · monochromatic, no dithering · <span id="size">measuring local asset…</span></p>
+    </div>
+  </main>
+  <script>
+    // Preview-only JavaScript. No scripts or controls are present in copied HTML.
+    (async () => {
+      async function loadSignature(path) {
+        const response = await fetch(path);
+        if (!response.ok) throw new Error(`Could not load ${path}`);
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        const signature = doc.querySelector("#signature");
+        if (!signature) throw new Error(`Signature not found in ${path}`);
+        return signature;
+      }
+
+      const [signature, v4] = await Promise.all([
+        loadSignature("./motion.html"),
+        loadSignature("./minimal.html")
+      ]);
+      for (const id of ["light", "dark", "mobile-390", "mobile-375", "mobile-360", "mobile-320", "first"]) {
+        const preview = signature.cloneNode(true);
+        preview.querySelector("img").src = id === "first"
+          ? "./assets/ascii-texture-wave-first-frame.png"
+          : "./assets/ascii-texture-wave.gif";
+        document.getElementById(id).appendChild(preview);
+      }
+      const comparison = v4.cloneNode(true);
+      comparison.querySelector("img").src = "./assets/ascii-texture.png";
+      document.getElementById("v4").appendChild(comparison);
+
+      const asset = await fetch("./assets/ascii-texture-wave.gif");
+      if (!asset.ok) throw new Error("Could not load local GIF");
+      const bytes = (await asset.blob()).size;
+      document.getElementById("size").textContent = `${bytes.toLocaleString("en-US")} bytes (${(bytes / 1024).toFixed(1)} KiB)`;
+
+      const button = document.getElementById("copy");
+      button.disabled = false;
+      button.addEventListener("click", async () => {
+        const copy = signature.cloneNode(true);
+        copy.removeAttribute("id");
+        // The source signature keeps the absolute production GIF URL.
+        const html = copy.outerHTML;
+        const plain = "Thúlio Silva.\nProduct Engineer · Full-Stack & Applied AI\nhttps://thulio.tech\nhttps://github.com/thuliovs\nhttps://linkedin.com/in/thuliovs\n+351 915 280 438";
+        const status = document.getElementById("status");
+        try {
+          await navigator.clipboard.write([new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plain], { type: "text/plain" })
+          })]);
+          status.textContent = "Signature copied.";
+        } catch {
+          status.textContent = "Clipboard unavailable. Use HTTPS or localhost and allow clipboard access.";
+        }
+      });
+    })().catch(error => { document.getElementById("status").textContent = error.message; });
+  </script>
+</body>
+</html>
