@@ -1,0 +1,33 @@
+version: 2
+
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Europe/Lisbon"
+    open-pull-requests-limit: 5
+    groups:
+      production-patch-and-minor:
+        applies-to: version-updates
+        dependency-type: production
+        update-types:
+          - "patch"
+          - "minor"
+        exclude-patterns:
+          - "next"
+          - "react"
+          - "react-dom"
+          - "@next/mdx"
+      development-patch-and-minor:
+        applies-to: version-updates
+        dependency-type: development
+        update-types:
+          - "patch"
+          - "minor"
+        exclude-patterns:
+          - "eslint-config-next"
+          - "tailwindcss"
+          - "@tailwindcss/turbopack"
