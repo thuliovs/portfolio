@@ -6,7 +6,11 @@ import {
 } from "@/lib/auth";
 
 export async function proxy(request: NextRequest) {
-  if (request.nextUrl.pathname.startsWith("/signatures/assets/")) {
+  if (
+    request.nextUrl.pathname.startsWith("/signatures/assets/") ||
+    request.nextUrl.pathname === "/_vercel/insights/script.js" ||
+    request.nextUrl.pathname === "/_vercel/insights/view"
+  ) {
     return NextResponse.next();
   }
 
