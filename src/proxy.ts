@@ -9,7 +9,9 @@ export async function proxy(request: NextRequest) {
   if (
     request.nextUrl.pathname.startsWith("/signatures/assets/") ||
     request.nextUrl.pathname === "/_vercel/insights/script.js" ||
-    request.nextUrl.pathname === "/_vercel/insights/view"
+    request.nextUrl.pathname === "/_vercel/insights/view" ||
+    request.nextUrl.pathname === "/_vercel/speed-insights/script.js" ||
+    request.nextUrl.pathname === "/_vercel/speed-insights/vitals"
   ) {
     return NextResponse.next();
   }
